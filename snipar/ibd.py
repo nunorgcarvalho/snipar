@@ -372,7 +372,7 @@ def infer_ibd_chr(sibpairs, error_prob, error_probs, outprefix, bedfile=None, bg
         gts.filter(~np.isnan(gts.map))
     else:
         print('Reading map from ' + str(mapfile))
-        gts.map = get_map_positions(mapfile, gts)
+        gts.map = get_map_positions(mapfile, gts, chrom=chrom)
     print('Read map')
     # Weights
     print('Computing LD weights')
