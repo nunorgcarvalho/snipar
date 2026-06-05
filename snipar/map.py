@@ -80,7 +80,6 @@ def get_map_positions(mapfile,gts,chrom=None,min_map_prop = 0.5):
     mapfile_chr, bp_pos, cm_pos = read_mapfile(mapfile, chrom=chrom)
     if bp_pos.shape[0] == 0:
         raise(ValueError('Map file contains no entries'))
-    pos_dict = make_id_dict(bp_pos)
     # Check for NAs
     if np.sum(np.isnan(cm_pos)) > 0:
         raise (ValueError('Map cannot have NAs'))
@@ -94,24 +93,25 @@ def get_map_positions(mapfile,gts,chrom=None,min_map_prop = 0.5):
         pass
     else:
         raise (ValueError('Map not monotonic. Please make sure input is ordered correctly'))
+    ordered_bp = np.sort(bp_pos)
+    if not np.array_equal(bp_pos, ordered_bp):
+        raise (ValueError('Physical positions in map are not monotonic. Please make sure input is ordered correctly'))
     # Check scale
     if np.max(cm_pos) > 5000:
         raise (ValueError('Maximum value of map too large'))
     # Find positions of SNPs in map file
     map = np.zeros((gts.shape[1]),dtype=float)
     map[:] = np.nan
-    in_map = np.array([x in pos_dict for x in gts.pos])
-    # Check if we have at least 50% of SNPs in map
-    prop_in_map = np.mean(in_map)
+    in_map_range = np.logical_and(gts.pos >= bp_pos[0], gts.pos <= bp_pos[-1])
+    # Check if we have at least 50% of SNPs in map range
+    prop_in_map = np.mean(in_map_range)
     if prop_in_map < min_map_prop:
-        raise(ValueError('Only '+str(round(100*prop_in_map))+'% of SNPs have genetic positions in '+mapfile_chr+'. Need at least '+str(round(100*min_map_prop))+'%'))
-    print('Found genetic map positions for '+str(round(100*prop_in_map))+'% of SNPs in '+mapfile_chr)
-    # Fill in map values
-    map[in_map] = cm_pos[[pos_dict[x] for x in gts.pos[in_map]]]
-    # Linearly interpolate map
+        raise(ValueError('Only '+str(round(100*prop_in_map))+'% of SNPs fall within the genetic map range in '+mapfile_chr+'. Need at least '+str(round(100*min_map_prop))+'%'))
+    print('Found '+str(round(100*prop_in_map))+'% of SNPs within the genetic map range in '+mapfile_chr)
+    # Interpolate map values for SNPs that fall within the map range
+    map[in_map_range] = np.interp(gts.pos[in_map_range], bp_pos, cm_pos)
     if prop_in_map < 1:
-        print('Linearly interpolating genetic map for SNPs not in input map')
-        map = np.interp(gts.pos, gts.pos[in_map], map[in_map])
+        print('Linearly interpolating genetic map for SNPs within the input map range')
     return map
 
 def map_from_bed(bedfile, chrom):

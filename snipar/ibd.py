@@ -373,6 +373,10 @@ def infer_ibd_chr(sibpairs, error_prob, error_probs, outprefix, bedfile=None, bg
     else:
         print('Reading map from ' + str(mapfile))
         gts.map = get_map_positions(mapfile, gts, chrom=chrom)
+        pc_mapped = 100*(1-np.mean(np.isnan(gts.map)))
+        if pc_mapped < 100:
+            print('Filtering out '+str(round(100-pc_mapped,2))+'% of SNPs outside the range of the input map')
+            gts.filter(~np.isnan(gts.map))
     print('Read map')
     # Weights
     print('Computing LD weights')
