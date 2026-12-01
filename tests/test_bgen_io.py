@@ -162,3 +162,18 @@ def test_legacy_external_sample_validated_by_both_readers(tmp_path):
     with pytest.raises(FileNotFoundError):
         _bgen(filename, tmp_path / "missing.sample", reader=opened)
     opened.close.assert_called_once_with()
+
+
+def test_sample_file_ids_preferred_when_they_differ(tmp_path):
+    filename = tmp_path / "chr_1.bgen"
+    shutil.copyfile(DATA / filename.name, filename)
+    # The .sample file next to the BGEN carries different IDs than the ones embedded in it.
+    original = read_oxford_sample(DATA / "chr_1.sample")
+    renamed = [f"new_{i}" for i in range(len(original))]
+    lines = ["ID_1 ID_2 missing", "0 0 0"] + [f"{i} {i} 0" for i in renamed]
+    filename.with_suffix(".sample").write_text("\n".join(lines) + "\n")
+    reader = open_bgen(str(filename))
+    try:
+        np.testing.assert_array_equal(reader.samples, renamed)
+    finally:
+        reader.close()

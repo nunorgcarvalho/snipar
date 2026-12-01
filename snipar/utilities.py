@@ -133,6 +133,15 @@ def read_oxford_sample(filename):
     return samples["ID_2"].to_numpy()
 
 
+def sample_file_ids(bgen_filename, nsamples):
+    """Return the IDs in the .sample file next to a BGEN file, or None if absent or of a different length."""
+    samples_filepath = Path(bgen_filename).with_suffix('.sample')
+    if not samples_filepath.exists():
+        return None
+    ids = read_oxford_sample(samples_filepath)
+    return ids if len(ids) == nsamples else None
+
+
 def _legacy_bgen(filename, *, lazy=False, allow_complex=False, verbose=False):
     """Use bgen-reader's alternate index path when the adjacent index cannot be written."""
     import bgen_reader
@@ -246,6 +255,11 @@ def open_bgen(filename: str, verbose: bool = False):
         print('WARNING: Sample ids in bgen file are generic. Trying to read the corresponding .sample file ...')
         samples_filepath = Path(filename).with_suffix('.sample')
         bgen = _bgen(filename, samples_filepath=samples_filepath, reader=bgen)
+    else:
+        file_ids = sample_file_ids(filename, len(bgen.samples))
+        if file_ids is not None and not np.array_equal(np.asarray(bgen.samples, dtype=str), file_ids):
+            print('WARNING: Sample ids in bgen file differ from the corresponding .sample file. Using .sample IDs ...')
+            bgen = _bgen(filename, samples_filepath=Path(filename).with_suffix('.sample'), reader=bgen)
     return bgen
 
 
@@ -265,4 +279,9 @@ def read_bgen(filename: str, verbose: bool = False) -> Dict:
         if not path.exists(samples_filepath):
             raise FileNotFoundError(f'{samples_filepath} does not exist.')
         bgen['samples'] = _checked_bgen_sample(samples_filepath, len(bgen['samples']))
+    else:
+        file_ids = sample_file_ids(filename, len(bgen['samples']))
+        if file_ids is not None and not np.array_equal(np.asarray(bgen['samples'], dtype=str), file_ids):
+            print('WARNING: Sample ids in bgen file differ from the corresponding .sample file. Using .sample IDs ...')
+            bgen['samples'] = file_ids
     return bgen

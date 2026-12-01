@@ -7,7 +7,7 @@ import numpy as np
 import pandas as pd
 from bgen import BgenReader
 
-from snipar.utilities import read_oxford_sample
+from snipar.utilities import read_oxford_sample, sample_file_ids
 
 
 class BgenFile:
@@ -18,6 +18,12 @@ class BgenFile:
         if self._reader.header.has_sample_ids:
             self.samples = np.asarray(self._reader.samples, dtype=str)
             if self.samples.size and self.samples[0] != "sample_0":
+                # Prefer the .sample IDs when they differ from the IDs embedded in the BGEN.
+                file_ids = sample_file_ids(filename, len(self.samples))
+                if file_ids is not None and not np.array_equal(self.samples, file_ids):
+                    print("WARNING: Sample ids in bgen file differ from the corresponding .sample file. "
+                          "Using .sample IDs ...")
+                    self.samples = file_ids
                 return
         sample_file = Path(filename).with_suffix(".sample")
         self.samples = read_oxford_sample(sample_file)
