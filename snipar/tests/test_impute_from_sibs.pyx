@@ -112,6 +112,34 @@ class TestSibImpute(SniparTest):
                     else:
                         self.assertAlmostEqual(result, expected, 4, msg = error_message)
 
+    def test_impute_snp_from_offsprings_backup(self):
+        # backup imputation must return the posterior mean of the mean parental genotype,
+        # sum over (g1, g2) of (g1+g2)/2 * Pr(g1, g2 | offspring genotypes)
+        f = 0.1
+        parent_genotype_prob = np.array([(1-f)*(1-f), 2*f*(1-f), f*f])
+        snp_ibd = np.ones((1,2)).astype("i")
+        sib_indexes = np.array([0, 1]).astype("i")
+        snp = 0
+        cdef cpair[double, cpair[bint, float]] t
+        def transmit(g1, g2, gs):
+            # Pr(offspring genotype gs | parental genotypes g1, g2): each parent passes an allele with prob g/2
+            p1, p2 = g1/2., g2/2.
+            return [(1-p1)*(1-p2), p1*(1-p2)+(1-p1)*p2, p1*p2][gs]
+        for i in range(3):
+            for j in range(3):
+                bed = np.array([[i],[j]]).astype("b")
+                post = {}
+                for g1 in range(3):
+                    for g2 in range(3):
+                        post[(g1, g2)] = parent_genotype_prob[g1]*parent_genotype_prob[g2]*transmit(g1, g2, i)*transmit(g1, g2, j)
+                total = sum(post.values())
+                expected = sum((g1+g2)/2.*w for (g1, g2), w in post.items())/total
+                t = impute_snp_from_offsprings(snp, sib_indexes, 2, snp_ibd, snp_ibd, snp_ibd, f, parent_genotype_prob, None, bed, None, 0, 0, 0, True)
+                result, is_backup = t.first, t.second.first
+                error_message = f"problem with backup, with sibs = {[i,j]}: result, expected = {(result, expected)}"
+                self.assertTrue(is_backup, error_message)
+                self.assertAlmostEqual(result, expected, 8, msg=error_message)
+
     def test_get_IBD(self):
         length = 1000
         half_window = 100
