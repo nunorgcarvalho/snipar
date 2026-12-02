@@ -356,3 +356,108 @@ def test_matches_the_file_pipeline_internals():
     np.testing.assert_array_equal(got["imputed_par_gts"], expected)
     assert got["imputed_par_gts"].shape[0] == len(sibships) > 100
     assert np.isfinite(got["imputed_par_gts"]).all()
+
+
+# ---------------------------------------------------------------------------------------------
+# mate_freqs: the frequency of a single-parent family's missing parent
+# ---------------------------------------------------------------------------------------------
+def mate_setup(sim, parent_freq, child_freq=0.375):
+    """Per-individual frequencies where the genotyped parents carry ``parent_freq`` and everyone else ``child_freq``.
+
+    With one child in a single-parent family, the default frequency of the missing parent is
+    clip(2 * child_freq - parent_freq, 0, 1). The values are exact in floating point.
+    """
+    n, m = sim["unphased"].shape
+    freqs = np.full((n, m), child_freq)
+    parents = np.flatnonzero(np.char.endswith(sim["iid"], "_p"))
+    freqs[parents] = parent_freq
+    return freqs, parents
+
+
+def run_mate(sim, freqs, mate=None, phased=False, **kw):
+    kw.setdefault("threads", 1)
+    return impute_arrays(sim["unphased"], sim["iid"], sim["father"], sim["mother"],
+                         ibd_dict_from_segments(*seg_arrays(sim["ibd_segs"])), sim["pos"], freqs=freqs, fid=sim["fid"],
+                         phased=sim["phased"] if phased else None, mate_freqs=mate, use_backup=True, **kw)
+
+
+@pytest.mark.parametrize("phased", [False, True], ids=["unphased", "phased"])
+def test_mate_freqs_is_used_exactly(sim, phased):
+    n, m = sim["unphased"].shape
+    ref_freqs, parents = mate_setup(sim, 0.5)  # default mate frequency 2 * 0.375 - 0.5 = 0.25, unclipped
+    reference = run_mate(sim, ref_freqs, phased=phased)
+    single = reference["parental_status"][:, 2]
+
+    # the parent's own frequency would give 2 * 0.375 - 1.0 < 0, which the default clips to 0
+    clipped_freqs, _ = mate_setup(sim, 1.0)
+    clipped = run_mate(sim, clipped_freqs, phased=phased)
+    assert not np.array_equal(clipped["imputed_par_gts"][single], reference["imputed_par_gts"][single])
+
+    mate = np.full((n, m), 0.25)
+    given = run_mate(sim, clipped_freqs, mate, phased=phased)
+    np.testing.assert_array_equal(given["imputed_par_gts"], reference["imputed_par_gts"])
+    np.testing.assert_array_equal(given["num_observed_parental_alleles"], reference["num_observed_parental_alleles"])
+    # only the single-parent families moved
+    np.testing.assert_array_equal(given["imputed_par_gts"][~single], clipped["imputed_par_gts"][~single])
+    assert not np.array_equal(given["imputed_par_gts"][single], clipped["imputed_par_gts"][single])
+
+
+def test_mate_freqs_equal_to_the_default_formula_changes_nothing(sim):
+    freqs = np.broadcast_to(sim["unphased"].mean(0) / 2.0, sim["unphased"].shape)
+    default = run_mate(sim, np.ascontiguousarray(freqs))
+    given = run_mate(sim, np.ascontiguousarray(freqs), sim["unphased"].mean(0) / 2.0)  # 2f - f = f, exactly
+    np.testing.assert_array_equal(default["imputed_par_gts"], given["imputed_par_gts"])
+
+
+def test_mate_freqs_only_reads_the_genotyped_parent_rows(sim):
+    clipped_freqs, parents = mate_setup(sim, 1.0)
+    n, m = clipped_freqs.shape
+    mate = np.full((n, m), np.nan)
+    mate[parents] = 0.25
+    a = run_mate(sim, clipped_freqs, mate)
+    mate2 = mate.copy()
+    mate2[np.setdiff1d(np.arange(n), parents)] = 0.9  # rows that are not genotyped parents are ignored
+    b = run_mate(sim, clipped_freqs, mate2)
+    np.testing.assert_array_equal(a["imputed_par_gts"], b["imputed_par_gts"])
+
+
+def test_mate_freqs_out_of_range_is_clipped_and_nan_falls_back(sim):
+    freqs, _ = mate_setup(sim, 1.0)
+    n, m = freqs.shape
+    default = run_mate(sim, freqs)  # clipped default
+    nan = run_mate(sim, freqs, np.full((n, m), np.nan))
+    np.testing.assert_array_equal(default["imputed_par_gts"], nan["imputed_par_gts"])
+    high = run_mate(sim, freqs, np.full((n, m), 1.7))
+    one = run_mate(sim, freqs, np.full((n, m), 1.0))
+    np.testing.assert_array_equal(high["imputed_par_gts"], one["imputed_par_gts"])
+    low = run_mate(sim, freqs, np.full((n, m), -0.4))
+    zero = run_mate(sim, freqs, np.full((n, m), 0.0))
+    np.testing.assert_array_equal(low["imputed_par_gts"], zero["imputed_par_gts"])
+    # a clipped default (0 here) is the same as the given value 0
+    np.testing.assert_array_equal(default["imputed_par_gts"], zero["imputed_par_gts"])
+
+
+@pytest.mark.parametrize("phased", [False, True], ids=["unphased", "phased"])
+def test_mate_freqs_vector_matrix_and_blocks_agree(sim, phased):
+    n, m = sim["unphased"].shape
+    rng = np.random.default_rng(3)
+    vec = rng.uniform(0.05, 0.95, m)
+    freqs = sim["unphased"].mean(0) / 2.0
+    whole = run_mate(sim, freqs, vec, phased=phased)
+    matrix = run_mate(sim, freqs, np.ascontiguousarray(np.broadcast_to(vec, (n, m))), phased=phased)
+    blocked = run_mate(sim, freqs, vec, phased=phased, block_snps=300)
+    float32 = run_mate(sim, freqs, np.broadcast_to(vec.astype(np.float32), (n, m)), phased=phased, block_snps=450)
+    np.testing.assert_array_equal(whole["imputed_par_gts"], matrix["imputed_par_gts"])
+    np.testing.assert_array_equal(whole["imputed_par_gts"], blocked["imputed_par_gts"])
+    np.testing.assert_allclose(whole["imputed_par_gts"], float32["imputed_par_gts"], atol=1e-4, equal_nan=True)
+    # the given frequency changes the single-parent families
+    plain = run_mate(sim, freqs, None, phased=phased)
+    single = plain["parental_status"][:, 2]
+    assert not np.array_equal(plain["imputed_par_gts"][single], whole["imputed_par_gts"][single])
+    np.testing.assert_array_equal(plain["imputed_par_gts"][~single], whole["imputed_par_gts"][~single])
+
+
+def test_mate_freqs_shape_is_validated(sim):
+    freqs = sim["unphased"].mean(0) / 2.0
+    with pytest.raises(ValueError, match="mate_freqs"):
+        run_mate(sim, freqs, np.zeros((3, 4)))
