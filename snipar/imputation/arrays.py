@@ -218,7 +218,7 @@ def _freq_view(f, n):
 
 def impute_arrays(unphased, iid, father_id, mother_id, ibd, pos, *, phased=None, freqs=None, fid=None,
                   threads=1, use_backup=False, half_window=50, ibd_threshold=0.999, block_snps=None,
-                  chromosome="1", dtype=np.float64, nan_id="0"):
+                  chromosome="1", dtype=np.float64, nan_id="0", mate_freqs=None):
     """Impute missing parental genotypes from sibling and parent-offspring data held in memory.
 
     Args:
@@ -262,6 +262,15 @@ def impute_arrays(unphased, iid, father_id, mother_id, ibd, pos, *, phased=None,
             Output dtype of ``imputed_par_gts``.
         nan_id : str
             Label of an unknown parent.
+        mate_freqs : array-like, shape (m,) or (n, m), optional
+            Allele frequency of the missing parent in single-parent families. Row ``r`` holds the frequency
+            for the family whose genotyped parent is genotype row ``r``, so it is indexed by the genotyped
+            parent's row (rows of other individuals are ignored). A vector is broadcast without copying.
+            When given, the core uses this frequency exactly instead of
+            ``clip(2 * mean offspring frequency - genotyped parent's frequency, 0, 1)``. Values are clipped to
+            [0, 1], and NaN entries fall back to that formula. Families with no genotyped parent are not
+            affected, and ``freqs`` still gives the frequency of the offspring and of the genotyped
+            parent. Blocked like ``freqs``. Default None: outputs are identical to a run without the argument.
 
     Returns:
         dict
@@ -308,6 +317,11 @@ def impute_arrays(unphased, iid, father_id, mother_id, ibd, pos, *, phased=None,
     if af.ndim == 1 and af.shape != (m,):
         raise ValueError("freqs must be (m,) or (n, m)")
 
+    if mate_freqs is not None:
+        mate_freqs = np.asarray(mate_freqs)
+        if mate_freqs.shape not in ((m,), (n, m)):
+            raise ValueError("mate_freqs must be (m,) or (n, m)")
+
     sibships = sibships_from_arrays(iid, father_id, mother_id, fid=fid, nan_id=nan_id)
     F = sibships.shape[0]
     row = {x: k for k, x in enumerate(iid.tolist())}
@@ -340,12 +354,19 @@ def impute_arrays(unphased, iid, father_id, mother_id, ibd, pos, *, phased=None,
         b = min(a + block_snps, m)
         lo, hi = max(a - overlap, 0), min(b + overlap, m)
         f_block = af[:, lo:hi] if af.ndim == 2 else _freq_view(af[lo:hi], n)
+        if mate_freqs is None:
+            mate_block = None
+        elif mate_freqs.ndim == 2:
+            mate_block = np.asarray(mate_freqs[:, lo:hi], dtype=np.float64)
+        else:
+            mate_block = _freq_view(mate_freqs[lo:hi], n)
         diagnostics = {}
         _, imputed = impute(sibships.copy(), iid_to_index,
                             None if phased is None else phased[:, lo:hi],
                             unphased[:, lo:hi], ibd, pos[lo:hi], diagnostics, str(chromosome), f_block,
                             output_address=None, threads=threads, half_window=half_window,
-                            ibd_threshold=ibd_threshold, silent_progress=True, use_backup=use_backup)
+                            ibd_threshold=ibd_threshold, silent_progress=True, use_backup=use_backup,
+                            mate_freqs=mate_block)
         keep = slice(a - lo, b - lo)
         out["imputed_par_gts"][:, a:b] = imputed[:, keep]
         out["num_observed_parental_alleles"][:, a:b] = diagnostics["num_observed_parental_alleles"][:, keep]

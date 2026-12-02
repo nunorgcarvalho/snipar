@@ -894,7 +894,7 @@ cdef int get_IBD_type(cstring id1,
 
 @cython.wraparound(False)
 @cython.boundscheck(False)
-def impute(sibships, iid_to_bed_index,  phased_gts, unphased_gts, ibd, pos, hdf5_output_dict, chromosome, freqs, output_address = None, threads = None, output_compression = None, output_compression_opts = None, half_window=50, ibd_threshold = 0.999, silent_progress=False, use_backup=False):
+def impute(sibships, iid_to_bed_index,  phased_gts, unphased_gts, ibd, pos, hdf5_output_dict, chromosome, freqs, output_address = None, threads = None, output_compression = None, output_compression_opts = None, half_window=50, ibd_threshold = 0.999, silent_progress=False, use_backup=False, mate_freqs=None):
     """Does the parent sum imputation for families in sibships and all the SNPs in unphased_gts and returns the results.
 
         Inputs and outputs of this function are ascii bytes instead of strings. It writes result of the imputation to the output_address.
@@ -972,6 +972,14 @@ def impute(sibships, iid_to_bed_index,  phased_gts, unphased_gts, ibd, pos, hdf5
         use_backup : boolean, optional
             Whether it should use backup imputation where there is no ibd information available. It's false by default.
 
+        mate_freqs : numpy.array[float], optional
+            A two-dimensional array of the same shape as freqs, indexed by the row (in unphased_gts) of the genotyped
+            parent of a single-parent family. Entry [r, snp] is the allele frequency of the missing parent of the family
+            whose genotyped parent is row r. When given, it is used as that frequency instead of
+            clip(2 * mean offspring frequency - genotyped parent's frequency, 0, 1). Values are clipped to [0, 1] and
+            NaN entries fall back to the default formula. Families that are not single-parent are not affected.
+            None (the default) leaves the outputs unchanged.
+
     Returns:
         tuple(list, numpy.array)
             The second element is imputed parental genotypes and the first element is family ids of the imputed parents(in the order of appearance in the first element).                        
@@ -991,6 +999,11 @@ def impute(sibships, iid_to_bed_index,  phased_gts, unphased_gts, ibd, pos, hdf5
     cdef int max_ibd_pairs = max_sibs*(max_sibs-1)//2
     cdef int number_of_fams = sibships.shape[0]
     cdef cnp.ndarray[cnp.double_t, ndim=2] c_freqs = freqs
+    cdef bint c_use_mate_freqs = mate_freqs is not None
+    cdef cnp.ndarray[cnp.double_t, ndim=2] c_mate_freqs = mate_freqs if c_use_mate_freqs else np.zeros((1, 1))
+    cdef double mate_f
+    if c_use_mate_freqs and (c_mate_freqs.shape[0] != c_freqs.shape[0] or c_mate_freqs.shape[1] != c_freqs.shape[1]):
+        raise ValueError("mate_freqs must have the same shape as freqs")
     cdef double f, fvars
     cdef int p, q
     sibships["parent"] = sibships["FATHER_ID"]
@@ -1145,7 +1158,14 @@ def impute(sibships, iid_to_bed_index,  phased_gts, unphased_gts, ibd, pos, hdf5
                 parent_genotype_prob[this_thread, 2] = f**2
                 if single_parent[index] and c_unphased_gts[c_iid_to_bed_index[parents[index]], snp] != nan_integer:
                     #2 time MAF of offspring is MAF of sum of the parents. That minus the existing parent results in MAF of the missing parent.
-                    f = 2*f-c_freqs[c_iid_to_bed_index[parents[index]], snp]
+                    mate_f = nan_float
+                    if c_use_mate_freqs:
+                        mate_f = c_mate_freqs[c_iid_to_bed_index[parents[index]], snp]
+                    if mate_f == mate_f:
+                        # the missing parent's frequency is given (it is not NaN)
+                        f = mate_f
+                    else:
+                        f = 2*f-c_freqs[c_iid_to_bed_index[parents[index]], snp]
                     if f>1.:
                         f=1.
                     elif f<0.:
