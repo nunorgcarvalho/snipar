@@ -458,7 +458,7 @@ cdef cpair[double, cpair[bint, float]] impute_snp_from_offsprings(int snp,
         result = 0
         for gp1 in range(3):
             for gp2 in range(3):
-                result += (gp1+gp2)/2*get_probability_of_both_parents_conditioned_on_offsprings(snp, gp1, gp2, sib_indexes, sib_count, unphased_gts, parent_genotype_prob)
+                result += (gp1+gp2)/2.0*get_probability_of_both_parents_conditioned_on_offsprings(snp, gp1, gp2, sib_indexes, sib_count, unphased_gts, parent_genotype_prob)
         if 0. <= result <= 2.:
             return_val.first = result
         else:            
