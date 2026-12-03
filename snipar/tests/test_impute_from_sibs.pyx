@@ -140,6 +140,53 @@ class TestSibImpute(SniparTest):
                 self.assertTrue(is_backup, error_message)
                 self.assertAlmostEqual(result, expected, 8, msg=error_message)
 
+    def test_impute_snp_from_parent_offsprings_phased_ibd1_hap_index(self):
+        # one genotyped parent, two sibs that are IBD1. The haplotype the sibs share can sit at a different
+        # haplotype index in each sib (labels with no parent of origin). The missing parent's shared allele is
+        # sib 2's haplotype at sib 2's shared index, whatever sib 1's index is.
+        f = 0.1
+        sib_indexes = np.array([0, 1]).astype("i")
+        parent_genotype_prob = np.array([(1-f)*(1-f), 2*f*(1-f), f*f])
+        snp = 0
+        snp_ibd0 = np.zeros((1, 2)).astype("i")
+        snp_ibd1 = np.array([[0, 1]]).astype("i")
+        snp_ibd2 = np.zeros((1, 2)).astype("i")
+        cdef cpair[cpair[double, float], cpair[int, bint]] t
+        for s1 in range(2):
+            for s2 in range(2):
+                for shared_from_parent in (False, True):
+                    for a in range(4):
+                        # a encodes the two non-shared haplotype values of the sibs (2 bits)
+                        x1, x2 = a & 1, (a >> 1) & 1
+                        for v in range(2):
+                            phased = np.zeros((3, 1, 2)).astype("b")
+                            sib_hap = np.zeros((1, 4, 1)).astype("i")
+                            sib_hap[0, 2*s1 + s2, 0] = 1  # haplotype pair (s1, s2): 0-0, 0-1, 1-0, 1-1
+                            po = np.zeros((2, 4, 1)).astype("i")
+                            if shared_from_parent:
+                                # the shared haplotype is the genotyped parent's: it sits at the parent-derived index
+                                o1, o2 = s1, s2
+                            else:
+                                o1, o2 = 1 - s1, 1 - s2
+                            po[0, o1, 0] = 1  # parent haplotype 0 -> offspring haplotype o1
+                            po[1, o2, 0] = 1
+                            phased[0, 0, s1] = v
+                            phased[1, 0, s2] = v
+                            phased[0, 0, 1 - s1] = x1
+                            phased[1, 0, 1 - s2] = x2
+                            unphased = np.zeros((3, 1)).astype("b")
+                            unphased[0, 0] = phased[0, 0, 0] + phased[0, 0, 1]
+                            unphased[1, 0] = phased[1, 0, 0] + phased[1, 0, 1]
+                            unphased[2, 0] = 1
+                            t = impute_snp_from_parent_offsprings(snp, 2, sib_indexes, 2, snp_ibd0, snp_ibd1, snp_ibd2, f, parent_genotype_prob, phased, unphased, sib_hap, po, 0, 1, 0, False)
+                            result = t.first.first
+                            if shared_from_parent:
+                                expected = phased[0, 0, 1 - s1] + phased[1, 0, 1 - s2]
+                            else:
+                                expected = phased[1, 0, s2] + f
+                            msg = f"s1, s2, from_parent, x1, x2, v = {(s1, s2, shared_from_parent, x1, x2, v)}: result, expected = {(result, expected)}"
+                            self.assertAlmostEqual(result, expected, 5, msg=msg)
+
     def test_get_IBD(self):
         length = 1000
         half_window = 100

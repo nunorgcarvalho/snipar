@@ -684,7 +684,7 @@ cdef cpair[cpair[double, float], cpair[int, bint]] impute_snp_from_parent_offspr
                 elif parent_offspring1_shared_allele_offspring != sibship_shared_allele_sib1 and parent_offspring2_shared_allele_offspring != sibship_shared_allele_sib2:
                     #if the allele shared between offsprings is not shared between those and the existing parent
                     num_observed_parental_alleles = 3
-                    result += phased_gts[sib_index2, snp, sibship_shared_allele_sib1]+f
+                    result += phased_gts[sib_index2, snp, sibship_shared_allele_sib2]+f
                     counter+=1
                 # else:TODO
                     # printf("here is the bug")
