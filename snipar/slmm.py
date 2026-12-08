@@ -747,6 +747,20 @@ class LinearMixedModel:
         return alpha, alpha_cov, alpha_ses
     
     def robust_est(self, G: gtarray, G_sib: gtarray):
+        """Robust direct-effect estimate: per-group regressions meta-analyzed (Guan et al. 2025, Table 1).
+
+        Groups per SNP: both parents' alleles observed; one non-transmitted allele observed
+        (sib-mean regression); father only; mother only. For the uniparental groups the regression
+        is y ~ [g, g_observed_parent, g - floor(g_hat_missing)] and the direct effect is
+        coef[g] + coef[third term] (Table 1), with its variance from the coefficient covariance.
+
+        Changed in this fork: (1) the uniparental estimate used to be coef[g] alone, which with the
+        transmitted allele in the model is identified by the missing parent's allele and so
+        estimates delta + alpha_missing; (2) a SNP is no longer skipped when a group is empty
+        (or singular): the groups present are meta-analyzed; (3) the between-group covariance
+        uses the full sandwich w_a' V_ab w_b with w = V^-1 X (X'V^-1 X)^-1 c.
+        A group needs more than p + 1 individuals (p coefficients) to be used.
+        """
         num_obs_par_al = G.num_obs_par_al
         par_status = G.par_status
         ped = G.ped
@@ -769,105 +783,77 @@ class LinearMixedModel:
             pat = (num_obs_par_al[:, s] == 3) * (par_status[:, 0] == 0) * notnan
             mat = (num_obs_par_al[:, s] == 3) * (par_status[:, 1] == 0)  * notnan
             one = (num_obs_par_al[:, s] == 3) * ((par_status[:, 0] == 1) & (par_status[:, 1] == 1)) * notnan
-            if both.sum() == 0 or one.sum() == 0 or pat.sum() == 0 or mat.sum() == 0:
+            # Groups that are present; each regression has p = 2 or 3 coefficients, so require
+            # more than p + 1 individuals (the intercept is projected out by centering).
+            sizes = {'both': both.sum(), 'one': one.sum(), 'pat': pat.sum(), 'mat': mat.sum()}
+            if all(sz == 0 for sz in sizes.values()):
                 ct += 1
-                # TODO: handle the case where one or more groups are missing
                 continue
             X_both = X[both, :, s]
             X_pat = X[pat, :, s]
-            X_pat[:, 2] = X_pat[:, 0] - X_pat[:, 2] // 1 # see np.divmod or np.modf
+            X_pat[:, 2] = X_pat[:, 0] - X_pat[:, 2] // 1 # g - floor(g_hat_mat); see np.divmod or np.modf
             X_mat = X[mat, :, s]
-            X_mat[:, 1] = X_mat[:, 0] - X_mat[:, 1] // 1
+            X_mat[:, 1] = X_mat[:, 0] - X_mat[:, 1] // 1 # g - floor(g_hat_pat)
             # TODO: check G_sib.ids in G.ids
             idx_one = [G_sib.id_dict[i] for i in G.ids[one]]
             X_one = X_sib[idx_one, :, s]
 
-            y_both = self.y[both]
-            y_pat = self.y[pat]
-            y_mat = self.y[mat]
-            y_one = self.y[one]
-            V_both = self.V[both, :][:, both]
-            V_pat = self.V[pat, :][:, pat]
-            V_mat = self.V[mat, :][:, mat]
-            V_one = self.V[one, :][:, one]
-
-            V_both_one = self.V[both, :][:, one]
-            V_both_pat = self.V[both, :][:, pat]
-            V_both_mat = self.V[both, :][:, mat]
-            V_one_pat = self.V[one, :][:, pat]
-            V_one_mat = self.V[one, :][:, mat]
-            V_pat_mat = self.V[pat, :][:, mat]
-
-            
-            if self.has_covar:
-                X_both -= self.Z[both] @ solve(self.Z[both].T @ self.Z[both], self.Z[both].T.dot(X_both))
-                y_both -= self.Z[both] @ solve(self.Z[both].T @ self.Z[both], self.Z[both].T.dot(y_both))
-
-                X_pat -= self.Z[pat] @ solve(self.Z[pat].T @ self.Z[pat], self.Z[pat].T.dot(X_pat))
-                y_pat -= self.Z[pat] @ solve(self.Z[pat].T @ self.Z[pat], self.Z[pat].T.dot(y_pat))
-
-                X_mat -= self.Z[mat] @ solve(self.Z[mat].T @ self.Z[mat], self.Z[mat].T.dot(X_mat))
-                y_mat -= self.Z[mat] @ solve(self.Z[mat].T @ self.Z[mat], self.Z[mat].T.dot(y_mat))
-
-                X_one -= self.Z[one] @ solve(self.Z[one].T @ self.Z[one], self.Z[one].T.dot(X_one))
-                y_one -= self.Z[one] @ solve(self.Z[one].T @ self.Z[one], self.Z[one].T.dot(y_one))
-
-
-            X_both -= np.mean(X_both, axis=0)
-            X_pat -= np.mean(X_pat, axis=0)
-            X_mat -= np.mean(X_mat, axis=0)
-            X_one -= np.mean(X_one, axis=0)
-            y_both -= y_both.mean()
-            y_pat -= y_pat.mean()
-            y_mat -= y_mat.mean()
-            y_one -= y_one.mean()
-            
-            try:
-                Vinv_X_both = spsolve(V_both, X_both)
-                XT_Vinv_X_both = X_both.T @ Vinv_X_both
-                XT_Vinv_y_both = Vinv_X_both.T @ y_both
-                alpha_both = solve(XT_Vinv_X_both, XT_Vinv_y_both)[0]
-                alpha_cov_both = np.linalg.inv(XT_Vinv_X_both)[0,0]
-
-                Vinv_X_one = spsolve(V_one, X_one)
-                XT_Vinv_X_one = X_one.T @ Vinv_X_one
-                XT_Vinv_y_one = Vinv_X_one.T @ y_one
-                alpha_one = solve(XT_Vinv_X_one, XT_Vinv_y_one)[0]
-                alpha_cov_one = np.linalg.inv(XT_Vinv_X_one)[0,0]
-
-                Vinv_X_mat = spsolve(V_mat, X_mat)
-                XT_Vinv_X_mat = X_mat.T @ Vinv_X_mat
-                XT_Vinv_y_mat = Vinv_X_mat.T @ y_mat
-                alpha_mat = solve(XT_Vinv_X_mat, XT_Vinv_y_mat)[0]
-                alpha_cov_mat = np.linalg.inv(XT_Vinv_X_mat)[0,0]
-
-                Vinv_X_pat = spsolve(V_pat, X_pat)
-                XT_Vinv_X_pat = X_pat.T @ Vinv_X_pat
-                XT_Vinv_y_pat = Vinv_X_pat.T @ y_pat
-                alpha_pat = solve(XT_Vinv_X_pat, XT_Vinv_y_pat)[0]
-                alpha_cov_pat = np.linalg.inv(XT_Vinv_X_pat)[0,0]
-            except np.linalg.LinAlgError:
+            # name -> (row mask, design matrix, contrast c); the estimate is c'beta.
+            # For the uniparental groups the regression is y ~ [g, g_obs_parent, third term]
+            # with third term = g - floor(g_hat_missing) = the transmitted allele of the observed
+            # parent. Guan et al. 2025 Table 1 gives delta as coef[g] + coef[third]: holding the
+            # transmitted allele fixed, coef[g] alone is identified by the missing parent's allele
+            # and estimates delta + alpha_missing.
+            groups = {
+                'both': (both, X_both, np.eye(X_both.shape[1])[0]),
+                'one': (one, X_one, np.eye(X_one.shape[1])[0]),
+                'pat': (pat, X_pat, np.array([1., 0., 1.])),
+                'mat': (mat, X_mat, np.array([1., 1., 0.])),
+            }
+            fits = {}
+            for name, (mask, Xg, c) in groups.items():
+                if sizes[name] <= Xg.shape[1] + 1:
+                    continue
+                yg = self.y[mask].copy()
+                Xg = Xg.copy()
+                if self.has_covar:
+                    Zg = self.Z[mask]
+                    Xg -= Zg @ solve(Zg.T @ Zg, Zg.T.dot(Xg))
+                    yg -= Zg @ solve(Zg.T @ Zg, Zg.T.dot(yg))
+                Xg -= np.mean(Xg, axis=0)
+                yg -= yg.mean()
+                Vg = self.V[mask, :][:, mask]
+                try:
+                    Vinv_X = spsolve(Vg, Xg)
+                    if Vinv_X.ndim == 1:
+                        Vinv_X = Vinv_X[:, None]
+                    XT_Vinv_X = Xg.T @ Vinv_X
+                    est = c @ solve(XT_Vinv_X, Vinv_X.T @ yg)
+                    cov_beta = np.linalg.inv(XT_Vinv_X)
+                except np.linalg.LinAlgError:
+                    continue  # singular group: drop it, keep the others
+                var = c @ cov_beta @ c
+                if not np.isfinite(var) or var <= 0:
+                    continue
+                # est = w'y with w = Vinv_X cov_beta c, so Cov(est_a, est_b) = w_a' V_ab w_b
+                fits[name] = (mask, est, var, Vinv_X @ (cov_beta @ c))
+            if len(fits) == 0:
+                ct += 1
                 continue
-            
 
-            cov_both_one = alpha_cov_both * Vinv_X_both[:, 0].T @ V_both_one @ Vinv_X_one[:, 0] * alpha_cov_one
-            cov_both_pat = alpha_cov_both * Vinv_X_both[:, 0].T @ V_both_pat @ Vinv_X_pat[:, 0] * alpha_cov_pat
-            cov_both_mat = alpha_cov_both * Vinv_X_both[:, 0].T @ V_both_mat @ Vinv_X_mat[:, 0] * alpha_cov_mat
-
-            cov_one_mat = alpha_cov_one * Vinv_X_one[:, 0].T @ V_one_mat @ Vinv_X_mat[:, 0] * alpha_cov_mat
-            cov_one_pat = alpha_cov_one * Vinv_X_one[:, 0].T @ V_one_pat @ Vinv_X_pat[:, 0] * alpha_cov_pat
-            cov_pat_mat = alpha_cov_pat * Vinv_X_pat[:, 0].T @ V_pat_mat @ Vinv_X_mat[:, 0] * alpha_cov_mat
-
-            S = np.block(
-                [[alpha_cov_both, cov_both_one, cov_both_pat, cov_both_mat],
-                [cov_both_one.T, alpha_cov_one, cov_one_pat, cov_one_mat],
-                [cov_both_pat.T, cov_one_pat.T, alpha_cov_pat, cov_pat_mat],
-                [cov_both_mat.T, cov_one_mat.T, cov_pat_mat.T, alpha_cov_mat]]
-            )
-
-            A = np.ones(4)
+            names = list(fits)
+            m_g = len(names)
+            S = np.empty((m_g, m_g))
+            for i, a_ in enumerate(names):
+                S[i, i] = fits[a_][2]
+                for j in range(i + 1, m_g):
+                    b_ = names[j]
+                    V_ab = self.V[fits[a_][0], :][:, fits[b_][0]]
+                    S[i, j] = S[j, i] = fits[a_][3] @ (V_ab @ fits[b_][3])
+            est_vec = np.array([fits[nm][1] for nm in names])
+            A = np.ones(m_g)
             robust_var = np.power(A @ solve(S, A), -1)
-            alpha[s,0] = robust_var * (A @ solve(S, np.array([alpha_both, alpha_one, alpha_pat, alpha_mat])))
+            alpha[s,0] = robust_var * (A @ solve(S, est_vec))
             alpha_cov[s,0,0] = robust_var
             alpha_ses[s,0] = robust_var ** 0.5
         return alpha, alpha_cov, alpha_ses
